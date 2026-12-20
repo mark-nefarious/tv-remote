@@ -19,6 +19,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import NetInfo from '@react-native-community/netinfo';
 
 import { SamsungTv, TvStatus, fetchTvInfo } from './src/samsung';
 import { SavedTv, clearTv, loadTv, saveTv } from './src/storage';
@@ -264,9 +265,26 @@ function RemoteScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tv.ip]);
 
+  // The TV is only reachable on the home Wi-Fi. Off Wi-Fi (mobile data or no
+  // connection) the remote shows a "Connect to Wi-Fi" banner and buttons do nothing.
+  const [onWifi, setOnWifi] = useState(true);
+  const onWifiRef = useRef(true);
+  useEffect(
+    () =>
+      NetInfo.addEventListener((state) => {
+        const wifi = state.type === 'wifi' && state.isConnected !== false;
+        const regained = wifi && !onWifiRef.current;
+        onWifiRef.current = wifi;
+        setOnWifi(wifi);
+        if (regained) tvRef.current?.connect();
+      }),
+    [],
+  );
+
   // Fires on press-in. Never queued: if the socket isn't up the press is dropped,
   // the phone double-buzzes, and a reconnect starts.
   const key = useCallback((k: string) => {
+    if (!onWifiRef.current) return false;
     const remote = tvRef.current;
     if (remote?.sendKey(k)) return true;
     remote?.ensureConnected();
@@ -283,7 +301,7 @@ function RemoteScreen({
 
   const power = async () => {
     const remote = tvRef.current;
-    if (!remote) return false;
+    if (!remote || !onWifiRef.current) return false;
     if (remote.isConnected) {
       setWakeMsg('');
       return remote.sendKey('KEY_POWER');
@@ -430,6 +448,7 @@ function RemoteScreen({
     disconnected: { color: C.red, label: waking ? 'Waking TV…' : 'TV off or unreachable. Tap to retry' },
     denied: { color: C.red, label: 'TV blocked this phone' },
   }[status];
+  const shownStatus = onWifi ? statusInfo : { color: C.amber, label: 'No Wi-Fi' };
 
   return (
     <View style={s.remote}>
@@ -462,8 +481,8 @@ function RemoteScreen({
             </View>
           )}
           <View style={s.statusRow}>
-            <View style={[s.dot, { backgroundColor: statusInfo.color }]} />
-            <Text style={s.statusText}>{statusInfo.label}</Text>
+            <View style={[s.dot, { backgroundColor: shownStatus.color }]} />
+            <Text style={s.statusText}>{shownStatus.label}</Text>
           </View>
           {!!diag && status !== 'connected' && (
             <Text style={s.diagText} numberOfLines={2}>
@@ -488,12 +507,40 @@ function RemoteScreen({
           </Pressable>
         )}
 
+        {!onWifi && (
+          <View style={s.wifiBanner}>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <MaterialCommunityIcons name="wifi-off" size={22} color={C.amber} />
+              <View style={{ flex: 1 }}>
+                <Text style={s.wifiTitle}>Connect to Wi-Fi</Text>
+                <Text style={s.wifiBody}>
+                  The remote only works on your home Wi-Fi. You're on mobile data or not connected.
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              style={({ pressed }) => [s.wifiButton, pressed && { opacity: 0.8 }]}
+              onPress={() =>
+                Linking.sendIntent('android.settings.WIFI_SETTINGS').catch(() => Linking.openSettings())
+              }
+            >
+              <Text style={s.wifiButtonText}>Open Wi-Fi settings</Text>
+            </Pressable>
+          </View>
+        )}
+
         <Pressable
           onPress={() => {
+            if (!onWifiRef.current) return buzz('missed');
             buzz('press');
             chromecastButton();
           }}
-          style={({ pressed }) => [s.btn, s.castBtn, pressed && { backgroundColor: C.btnPressed }]}
+          style={({ pressed }) => [
+            s.btn,
+            s.castBtn,
+            pressed && { backgroundColor: C.btnPressed },
+            !onWifi && s.dimmed,
+          ]}
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <MaterialCommunityIcons name="cast" size={22} color={C.text} />
@@ -516,7 +563,7 @@ function RemoteScreen({
 
       {/* ---- Bottom: thumb zone ---- */}
 
-      <View style={s.thumb}>
+      <View style={[s.thumb, !onWifi && s.dimmed]}>
         <Rocker
           size={ring}
           up={() => key('KEY_CHUP')}
@@ -538,7 +585,7 @@ function RemoteScreen({
         />
       </View>
 
-      <View style={s.row}>
+      <View style={[s.row, !onWifi && s.dimmed]}>
         <Btn icon="arrow-u-left-top" onPress={() => key('KEY_RETURN')} />
         <Btn icon="home-outline" onPress={() => key('KEY_HOME')} />
         <Btn icon="play-pause" onPress={playPause} />
@@ -694,6 +741,12 @@ const s = StyleSheet.create({
   statusText: { color: C.dim, fontSize: 13 },
   diagText: { color: C.dim, fontSize: 11, marginTop: 2 },
   power: { flex: 0, width: 48, height: 48, borderRadius: 24 },
+  dimmed: { opacity: 0.35 },
+  wifiBanner: { backgroundColor: '#3A2A10', borderColor: C.amber, borderWidth: 1, borderRadius: 14, padding: 14, gap: 10 },
+  wifiTitle: { color: C.amber, fontSize: 16, fontWeight: '700' },
+  wifiBody: { color: '#E8D3A8', fontSize: 13, lineHeight: 18, marginTop: 2 },
+  wifiButton: { backgroundColor: C.amber, borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
+  wifiButtonText: { color: '#1A1205', fontSize: 14, fontWeight: '700' },
   castBtn: { flex: 0, height: 48, borderRadius: 12 },
   modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 24 },
   modal: { backgroundColor: C.bg, borderRadius: 16, padding: 20, gap: 10 },
